@@ -37,12 +37,14 @@ static bool
 get_args (int argc, char **argv)
 {
   int ch = 0;
-  while ((ch = getopt (argc, argv, "dh")) != -1)
+  while ((ch = getopt (argc, argv, "dhs:")) != -1)
     {
       switch (ch)
         {
         case 'd':
           debug = true;
+          break;
+        case 's':
           break;
         default:
           return false;
