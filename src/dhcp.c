@@ -137,7 +137,6 @@ uint8_t *append_option(uint8_t *packet, size_t *packet_size, uint8_t option,
         return new_packet;
     }
     
-    // For all other options: code (1 byte) + length (1 byte) + value (option_size bytes)
     new_size = *packet_size + 2 + option_size;
     uint8_t *new_packet = realloc(packet, new_size);
     

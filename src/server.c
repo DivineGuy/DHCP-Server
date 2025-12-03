@@ -42,7 +42,6 @@ uint8_t* create_response(msg_t *request, size_t *response_size,
     const size_t DHCP_FIXED_SIZE = 236;
     size_t offset = DHCP_FIXED_SIZE;
     
-    // Add magic cookie
     uint32_t cookie = htonl(MAGIC_COOKIE);
     memcpy(response_buffer + offset, &cookie, 4);
     offset += 4;
@@ -52,7 +51,7 @@ uint8_t* create_response(msg_t *request, size_t *response_size,
     response_buffer[offset++] = 1;
     response_buffer[offset++] = msg_type;
     
-    // Add lease time option (2592000 seconds = 30 days)
+    // Add lease time option
     response_buffer[offset++] = DHCP_opt_lease;
     response_buffer[offset++] = 4;
     uint32_t lease = htonl(2592000);
@@ -107,7 +106,6 @@ int setup_server(char *port_str, long timeout_seconds) {
     // Set THIS_SERVER
     inet_pton(AF_INET, "192.168.1.0", &THIS_SERVER);
     
-    // Phase 1: Only process one message then return
     uint8_t buffer[MAX_DHCP_LENGTH];
     struct sockaddr_in client_addr;
     socklen_t client_len = sizeof(client_addr);
