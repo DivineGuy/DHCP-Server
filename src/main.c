@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "dhcp.h"
 #include "format.h"
 #include "port_utils.h"
 #include "server.h"
@@ -45,7 +44,7 @@ get_args (int argc, char **argv, long *to_seconds)
           debug = true;
           break;
         case 's':
-          *to_seconds = atol(optarg); 
+          *to_seconds = atol(optarg);
           break;
         default:
           return false;

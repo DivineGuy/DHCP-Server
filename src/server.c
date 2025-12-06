@@ -1,6 +1,8 @@
 #include "dhcp.h"
 #include "server.h"
 #include "format.h"
+#include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,7 +10,6 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
-#include <errno.h>
 
 struct in_addr THIS_SERVER;
 client_lease_t client_leases[MAX_CLIENTS] = {0};
@@ -29,7 +30,7 @@ void reset_server_state() {
 // Find a client by XID (either with pending offer or confirmed lease)
 client_lease_t* find_client_by_xid(uint32_t xid) {
     for (int i = 0; i < MAX_CLIENTS; i++) {
-        if (client_leases[i].xid == xid && 
+        if (client_leases[i].xid == xid &&
             (client_leases[i].has_offer || client_leases[i].has_lease)) {
             return &client_leases[i];
         }
@@ -38,26 +39,26 @@ client_lease_t* find_client_by_xid(uint32_t xid) {
 }
 
 // Find a client by hardware address (only with confirmed lease)
-client_lease_t* find_client_by_chaddr(uint8_t *chaddr, uint8_t hlen) {
-    for (int i = 0; i < MAX_CLIENTS; i++) {
-        if (client_leases[i].has_lease && 
-            client_leases[i].hlen == hlen &&
-            memcmp(client_leases[i].chaddr, chaddr, hlen) == 0) {
-            return &client_leases[i];
-        }
-    }
-    return NULL;
-}
+// client_lease_t* find_client_by_chaddr(uint8_t *chaddr, uint8_t hlen) {
+//     for (int i = 0; i < MAX_CLIENTS; i++) {
+//         if (client_leases[i].has_lease &&
+//             client_leases[i].hlen == hlen &&
+//             memcmp(client_leases[i].chaddr, chaddr, hlen) == 0) {
+//             return &client_leases[i];
+//         }
+//     }
+//     return NULL;
+// }
 
 // Check if an IP is available (not already assigned)
-int is_ip_available(struct in_addr ip) {
+int is_ip_available(struct in_addr *ip) {
     for (int i = 0; i < MAX_CLIENTS; i++) {
-        if (client_leases[i].has_lease && 
-            client_leases[i].assigned_ip.s_addr == ip.s_addr) {
+        if (client_leases[i].has_lease &&
+            client_leases[i].assigned_ip.s_addr == ip->s_addr) {
             return 0;
         }
-        if (client_leases[i].has_offer && 
-            client_leases[i].offered_ip.s_addr == ip.s_addr) {
+        if (client_leases[i].has_offer &&
+            client_leases[i].offered_ip.s_addr == ip->s_addr) {
             return 0;
         }
     }
@@ -66,26 +67,23 @@ int is_ip_available(struct in_addr ip) {
 
 // Get the next available IP address
 struct in_addr get_next_available_ip() {
-    struct in_addr ip;
-    memset(&ip, 0, sizeof(ip));
-    
+    struct in_addr ip = { 0 };
+
     // Try IP addresses 192.168.1.1 through 192.168.1.4
     for (int i = 1; i <= MAX_CLIENTS; i++) {
         char ip_str[16];
         snprintf(ip_str, sizeof(ip_str), "192.168.1.%d", i);
-        
+
         // Clear ip before setting it
         memset(&ip, 0, sizeof(ip));
-        
-        if (inet_pton(AF_INET, ip_str, &ip) != 1) {
+
+        if (inet_pton(AF_INET, ip_str, &ip) != 1)
             continue;
-        }
-        
-        if (is_ip_available(ip)) {
+
+        if (is_ip_available(&ip))
             return ip;
-        }
     }
-    
+
     // No available IPs
     ip.s_addr = 0;
     return ip;
@@ -101,281 +99,278 @@ int find_empty_slot() {
     return -1;
 }
 
-// Create DHCP response
-uint8_t* create_response(msg_t *request, size_t *response_size, 
-                     options_t *req_opts) {
-    uint8_t *response_buffer = malloc(sizeof(msg_t) + 64);
-    if (!response_buffer) return NULL;
+uint8_t phase1_handle_request(msg_t *request, options_t *req_opts, msg_t *response) {
+    uint8_t msg_type;
+    if (req_opts->type && *req_opts->type == DHCPREQUEST) {
+        msg_type = DHCPACK;
+        if (req_opts->request) {
+            memcpy(&response->yiaddr, req_opts->request, sizeof(struct in_addr));
+        } else {
+            memcpy(&response->yiaddr, &request->ciaddr, sizeof(struct in_addr));
+        }
+    } else {
+        msg_type = DHCPOFFER;
+        inet_pton(AF_INET, "192.168.1.1", &response->yiaddr);
+    }
 
-    memset(response_buffer, 0, sizeof(msg_t) + 64);
-    msg_t *response = (msg_t *)response_buffer;
-    memcpy(response, request, sizeof(msg_t));
-    
-    response->op = BOOTREPLY;
-    memset(&response->siaddr, 0, sizeof(struct in_addr));
-    
+    return msg_type;
+}
+
+uint8_t handle_dhcp_discover(msg_t *request, options_t *req_opts, msg_t *response) {
     uint8_t msg_type;
     uint32_t xid = ntohl(request->xid);
-    
+
+    client_lease_t *existing_lease = NULL;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (client_leases[i].has_lease &&
+            client_leases[i].hlen == request->hlen &&
+            memcmp(client_leases[i].chaddr, request->chaddr, request->hlen) == 0) {
+            existing_lease = &client_leases[i];
+            break;
+        }
+    }
+
+    if (existing_lease) {
+        msg_type = DHCPOFFER;
+        memcpy(&response->yiaddr, &existing_lease->assigned_ip, sizeof(struct in_addr));
+        existing_lease->xid = xid;
+        existing_lease->offered_ip = existing_lease->assigned_ip;
+        existing_lease->has_offer = 1;
+        return msg_type;
+    }
+
+    client_lease_t *pending_offer = NULL;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (client_leases[i].has_offer && !client_leases[i].has_lease &&
+            client_leases[i].hlen == request->hlen &&
+            memcmp(client_leases[i].chaddr, request->chaddr, request->hlen) == 0) {
+            pending_offer = &client_leases[i];
+            break;
+        }
+    }
+
+    if (pending_offer) {
+        msg_type = DHCPOFFER;
+        memcpy(&response->yiaddr, &pending_offer->offered_ip, sizeof(struct in_addr));
+        pending_offer->xid = xid;
+        return msg_type;
+    }
+
+    struct in_addr new_ip = get_next_available_ip();
+
+    if (debug) {
+        char ip_str[INET_ADDRSTRLEN];
+        inet_ntop(AF_INET, &new_ip, ip_str, INET_ADDRSTRLEN);
+        fprintf(stderr, "New client - offering IP: %s\n", ip_str);
+    }
+
+    if (new_ip.s_addr == 0) {
+        msg_type = DHCPNAK;
+        memset(&response->yiaddr, 0, sizeof(struct in_addr));
+        return msg_type;
+    }
+
+    msg_type = DHCPOFFER;
+    memcpy(&response->yiaddr, &new_ip, sizeof(struct in_addr));
+
+    int slot = find_empty_slot();
+    if (slot >= 0) {
+        memset(&client_leases[slot], 0, sizeof(client_lease_t));
+
+        client_leases[slot].xid = xid;
+        memcpy(client_leases[slot].chaddr, request->chaddr, request->hlen);
+        client_leases[slot].hlen = request->hlen;
+        client_leases[slot].offered_ip = new_ip;
+        client_leases[slot].has_offer = 1;
+        client_leases[slot].has_lease = 0;
+    }
+
+    return msg_type;
+}
+
+uint8_t handle_dhcp_request(msg_t *request, options_t *req_opts, msg_t *response) {
+    uint8_t msg_type;
+    uint32_t xid = ntohl(request->xid);
+
+    client_lease_t *client = find_client_by_xid(xid);
+
+    if (!client) {
+        msg_type = DHCPNAK;
+        memset(&response->yiaddr, 0, sizeof(struct in_addr));
+        return msg_type;
+    }
+
+    int ip_match = 0;
+    if (req_opts->request) {
+        ip_match = (memcmp(req_opts->request, &client->offered_ip, sizeof(struct in_addr)) == 0);
+    }
+    int server_match = 0;
+    if (req_opts->sid) {
+        server_match = (memcmp(req_opts->sid, &THIS_SERVER, sizeof(struct in_addr)) == 0);
+    }
+
+    if (ip_match && server_match) {
+        msg_type = DHCPACK;
+        memcpy(&response->yiaddr, &client->offered_ip, sizeof(struct in_addr));
+
+        client->assigned_ip = client->offered_ip;
+        client->has_lease = 1;
+        client->has_offer = 0;
+    } else {
+        msg_type = DHCPNAK;
+        memset(&response->yiaddr, 0, sizeof(struct in_addr));
+
+        memset(client, 0, sizeof(client_lease_t));
+    }
+
+    return msg_type;
+}
+
+// Create DHCP response
+uint8_t* create_response(msg_t *request, size_t *response_size, options_t *req_opts) {
+    msg_t response = { 0 };
+    memcpy(&response, request, sizeof(msg_t));
+
+    response.op = BOOTREPLY;
+    memset(&response.siaddr, 0, sizeof(struct in_addr));
+
+    uint8_t msg_type;
+    uint32_t xid = ntohl(request->xid);
+
     // Phase 1 if the xid is 0
     if (xid == 0) {
-        if (req_opts->type && *req_opts->type == DHCPREQUEST) {
-            msg_type = DHCPACK;
-            if (req_opts->request) {
-                memcpy(&response->yiaddr, req_opts->request, sizeof(struct in_addr));
-            } else {
-                memcpy(&response->yiaddr, &request->ciaddr, sizeof(struct in_addr));
-            }
-        } else {
-            msg_type = DHCPOFFER;
-            inet_pton(AF_INET, "192.168.1.1", &response->yiaddr);
-        }
+        msg_type = phase1_handle_request(request, req_opts, &response);
     }
     // Phase 2 and beyond
     else {
         if (req_opts->type && *req_opts->type == DHCPDISCOVER) {
-            client_lease_t *existing_lease = NULL;
-            for (int i = 0; i < MAX_CLIENTS; i++) {
-                if (client_leases[i].has_lease && 
-                    client_leases[i].hlen == request->hlen &&
-                    memcmp(client_leases[i].chaddr, request->chaddr, request->hlen) == 0) {
-                    existing_lease = &client_leases[i];
-                    break;
-                }
-            }
-            
-            if (existing_lease) {
-                msg_type = DHCPOFFER;
-                memcpy(&response->yiaddr, &existing_lease->assigned_ip, sizeof(struct in_addr));
-                existing_lease->xid = xid;
-                existing_lease->offered_ip = existing_lease->assigned_ip;
-                existing_lease->has_offer = 1;
-            } else {
-                client_lease_t *pending_offer = NULL;
-                for (int i = 0; i < MAX_CLIENTS; i++) {
-                    if (client_leases[i].has_offer && !client_leases[i].has_lease &&
-                        client_leases[i].hlen == request->hlen &&
-                        memcmp(client_leases[i].chaddr, request->chaddr, request->hlen) == 0) {
-                        pending_offer = &client_leases[i];
-                        break;
-                    }
-                }
-                
-                if (pending_offer) {
-                    msg_type = DHCPOFFER;
-                    memcpy(&response->yiaddr, &pending_offer->offered_ip, sizeof(struct in_addr));
-                    pending_offer->xid = xid;
-                } else {
-                    struct in_addr new_ip = get_next_available_ip();
-                    
-                    if (debug) {
-                        char ip_str[INET_ADDRSTRLEN];
-                        inet_ntop(AF_INET, &new_ip, ip_str, INET_ADDRSTRLEN);
-                        fprintf(stderr, "New client - offering IP: %s\n", ip_str);
-                    }
-                    
-                    if (new_ip.s_addr == 0) {
-                        msg_type = DHCPNAK;
-                        memset(&response->yiaddr, 0, sizeof(struct in_addr));
-                    } else {
-                        msg_type = DHCPOFFER;
-                        memcpy(&response->yiaddr, &new_ip, sizeof(struct in_addr));
-                        
-                        int slot = find_empty_slot();
-                        if (slot >= 0) {
-                            memset(&client_leases[slot], 0, sizeof(client_lease_t));
-                            
-                            client_leases[slot].xid = xid;
-                            memcpy(client_leases[slot].chaddr, request->chaddr, request->hlen);
-                            client_leases[slot].hlen = request->hlen;
-                            client_leases[slot].offered_ip = new_ip;
-                            client_leases[slot].has_offer = 1;
-                            client_leases[slot].has_lease = 0;
-                        }
-                    }
-                }
-            }
-        } 
+            msg_type = handle_dhcp_discover(request, req_opts, &response);
+        }
         else if (req_opts->type && *req_opts->type == DHCPREQUEST) {
-            client_lease_t *client = find_client_by_xid(xid);
-            
-            if (!client) {
-                msg_type = DHCPNAK;
-                memset(&response->yiaddr, 0, sizeof(struct in_addr));
-            } else {
-                int ip_match = 0;
-                if (req_opts->request) {
-                    ip_match = (memcmp(req_opts->request, &client->offered_ip, 
-                                      sizeof(struct in_addr)) == 0);
-                }
-                int server_match = 0;
-                if (req_opts->sid) {
-                    server_match = (memcmp(req_opts->sid, &THIS_SERVER, 
-                                          sizeof(struct in_addr)) == 0);
-                }
-                
-                if (ip_match && server_match) {
-                    msg_type = DHCPACK;
-                    memcpy(&response->yiaddr, &client->offered_ip, sizeof(struct in_addr));
-                    
-                    client->assigned_ip = client->offered_ip;
-                    client->has_lease = 1;
-                    client->has_offer = 0;
-                } else {
-                    msg_type = DHCPNAK;
-                    memset(&response->yiaddr, 0, sizeof(struct in_addr));
-                    
-                    memset(client, 0, sizeof(client_lease_t));
-                }
-            }
+            msg_type = handle_dhcp_request(request, req_opts, &response);
         } else {
             msg_type = DHCPOFFER;
-            inet_pton(AF_INET, "192.168.1.1", &response->yiaddr);
+            inet_pton(AF_INET, "192.168.1.1", &response.yiaddr);
         }
     }
-    
-    size_t offset = sizeof(msg_t);
-    
-    // Add magic cookie
-    uint32_t cookie = htonl(MAGIC_COOKIE);
-    memcpy(response_buffer + offset, &cookie, 4);
-    offset += 4;
-    
-    // Add message type option
-    response_buffer[offset++] = DHCP_opt_msgtype;
-    response_buffer[offset++] = 1;
-    response_buffer[offset++] = msg_type;
-    
-    // Add lease time option (only for OFFER and ACK)
+
+    size_t buffer_size = sizeof(msg_t);
+    uint8_t *response_buffer = calloc(1, buffer_size);
+    if (!response_buffer) return NULL;
+
+    memcpy(response_buffer, &response, sizeof(msg_t));
+
+    response_buffer = append_cookie(response_buffer, &buffer_size);
+    response_buffer = append_option(response_buffer, &buffer_size, DHCP_opt_msgtype, sizeof(msg_type), &msg_type);
+
     if (msg_type == DHCPOFFER || msg_type == DHCPACK) {
-        response_buffer[offset++] = DHCP_opt_lease;
-        response_buffer[offset++] = 4;
-        uint32_t lease = htonl(2592000);
-        memcpy(response_buffer + offset, &lease, 4);
-        offset += 4;
+        uint32_t lease_time = htonl(60 * 60 * 24 * 30);
+        response_buffer = append_option(response_buffer, &buffer_size, DHCP_opt_lease, sizeof(lease_time), (uint8_t *)&lease_time);
     }
 
-    // Add server identifier option
-    response_buffer[offset++] = DHCP_opt_sid;
-    response_buffer[offset++] = 4;
-    memcpy(response_buffer + offset, &THIS_SERVER, sizeof(struct in_addr));
-    offset += 4;
-    
-    // Add end option
-    response_buffer[offset++] = DHCP_opt_end;
-    
-    *response_size = offset;
-    
+    response_buffer = append_option(response_buffer, &buffer_size, DHCP_opt_sid, sizeof(THIS_SERVER), (uint8_t *)&THIS_SERVER);
+    response_buffer = append_option(response_buffer, &buffer_size, DHCP_opt_end, 0, NULL);
+
+    *response_size = buffer_size;
+
     return response_buffer;
 }
 
 int setup_server(char *port_str, long timeout_seconds) {
     reset_server_state();
-    
+
     int sockfd;
     struct sockaddr_in server_addr;
     int port = atoi(port_str);
-    
+
     // Create UDP socket
     sockfd = socket(AF_INET, SOCK_DGRAM, 0);
     if (sockfd < 0) {
         perror("socket");
         return -1;
     }
-    
+
     if (timeout_seconds > 0) {
         struct timeval tv;
         tv.tv_sec = timeout_seconds;
         tv.tv_usec = 0;
         setsockopt(sockfd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     }
-    
+
     // Bind socket
     memset(&server_addr, 0, sizeof(server_addr));
     server_addr.sin_family = AF_INET;
     server_addr.sin_addr.s_addr = INADDR_ANY;
     server_addr.sin_port = htons(port);
-    
+
     if (bind(sockfd, (struct sockaddr *)&server_addr, sizeof(server_addr)) < 0) {
         perror("bind");
         close(sockfd);
         return -1;
     }
-    
+
     // Set THIS_SERVER to 192.168.1.0
     inet_pton(AF_INET, "192.168.1.0", &THIS_SERVER);
-    
+
     uint8_t buffer[MAX_DHCP_LENGTH];
     struct sockaddr_in client_addr;
     socklen_t client_len = sizeof(client_addr);
-    
+
     // Main server loop
     while (1) {
-        // Reset client_len for each iteration
-        client_len = sizeof(client_addr);
-        
         ssize_t nbytes = recvfrom(sockfd, buffer, MAX_DHCP_LENGTH, 0,
                                   (struct sockaddr *)&client_addr, &client_len);
-        
+
         if (nbytes < 0) {
             break;
         }
-        
+
         msg_t *msg = (msg_t *)buffer;
-        
-        // Check if this is Phase 1 (XID == 0)
-        uint32_t xid = ntohl(msg->xid);
-        bool is_phase1 = (xid == 0);
-        
+
         // Print received message
         printf("++++++++++++++++++++++++++\n");
         printf("SERVER RECEIVED %zd BYTES:\n", nbytes);
         printf("++++++++++++++++++++++++++\n");
         dump_msg(stdout, msg, nbytes);
         fflush(stdout);
-        
+
         // Get DHCP options
         options_t opts;
-        bool opts_success = get_options(buffer, buffer + nbytes, &opts);
-
-        if (!opts_success) {
+        if (!get_options(buffer, buffer + nbytes, &opts)) {
             fprintf(stderr, "Failed to parse DHCP options\n");
             fflush(stderr);
             free_options(&opts);
-            if (is_phase1) break;
             continue;
         }
-        
+
         // Create and send response
         size_t response_size;
         uint8_t *response = create_response(msg, &response_size, &opts);
-        
+
         if (!response) {
             fprintf(stderr, "ERROR: create_response returned NULL!\n");
             fflush(stderr);
             free_options(&opts);
-            if (is_phase1) break;
             continue;
         }
-        
+
         if (response_size == 0) {
             fprintf(stderr, "ERROR: response_size is 0!\n");
             fflush(stderr);
             free(response);
             free_options(&opts);
-            if (is_phase1) break;
             continue;
         }
-        
+
         ssize_t sent = sendto(sockfd, response, response_size, 0,
                (struct sockaddr *)&client_addr, client_len);
-        
+
         if (sent < 0) {
             perror("sendto failed");
             fprintf(stderr, "Failed to send %zu bytes\n", response_size);
             fflush(stderr);
         }
-        
+
         // Print sent message
         printf("\n");
         printf("+++++++++++++++++++++++++\n");
@@ -383,16 +378,12 @@ int setup_server(char *port_str, long timeout_seconds) {
         printf("+++++++++++++++++++++++++\n");
         dump_msg(stdout, (msg_t *)response, response_size);
         fflush(stdout);
-        
-        free(response);
-        
-        free_options(&opts);
 
-        if (is_phase1) {
-            break;
-        }
+        free(response);
+
+        free_options(&opts);
     }
-    
+
     close(sockfd);
     return 0;
 }

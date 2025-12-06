@@ -37,39 +37,39 @@ void free_options(options_t *options) {
 
 bool get_options(uint8_t *packet, uint8_t *end, options_t *options) {
     memset(options, 0, sizeof(options_t));
-    
+
     const size_t DHCP_FIXED_SIZE = sizeof(msg_t);
     uint8_t *ptr = packet + DHCP_FIXED_SIZE;
 
     if (ptr + 4 > end) {
         return false;
     }
-    
+
     uint32_t cookie;
     memcpy(&cookie, ptr, 4);
     if (ntohl(cookie) != MAGIC_COOKIE) {
         return false;
     }
     ptr += 4;
-    
+
     // Parse options
     while (ptr < end) {
         uint8_t code = *ptr++;
-        
+
         if (code == DHCP_opt_end) {
             break;
         }
-        
+
         if (ptr >= end) {
             break;
         }
-        
+
         uint8_t len = *ptr++;
-        
+
         if (ptr + len > end) {
             break;
         }
-        
+
         switch (code) {
             case DHCP_opt_msgtype:
                 if (len == 1) {
@@ -96,24 +96,24 @@ bool get_options(uint8_t *packet, uint8_t *end, options_t *options) {
                 }
                 break;
         }
-        
+
         ptr += len;
     }
-    
+
     return true;
 }
 
 uint8_t *append_cookie(uint8_t *packet, size_t *packet_size) {
     size_t new_size = *packet_size + 4;
     uint8_t *new_packet = realloc(packet, new_size);
-    
+
     if (!new_packet) {
         return packet;
     }
-    
+
     uint32_t cookie = htonl(MAGIC_COOKIE);
     memcpy(new_packet + *packet_size, &cookie, 4);
-    
+
     *packet_size = new_size;
     return new_packet;
 }
@@ -121,40 +121,40 @@ uint8_t *append_cookie(uint8_t *packet, size_t *packet_size) {
 uint8_t *append_option(uint8_t *packet, size_t *packet_size, uint8_t option,
                        uint8_t option_size, uint8_t *option_value) {
     size_t new_size;
-    
+
     if (option == DHCP_opt_end) {
         new_size = *packet_size + 1;
         uint8_t *new_packet = realloc(packet, new_size);
-        
+
         if (!new_packet) {
             return packet;
         }
-        
+
         // Add the end option code
         new_packet[*packet_size] = DHCP_opt_end;
-        
+
         *packet_size = new_size;
         return new_packet;
     }
-    
+
     new_size = *packet_size + 2 + option_size;
     uint8_t *new_packet = realloc(packet, new_size);
-    
+
     if (!new_packet) {
         return packet;
     }
-    
+
     // Add option code
     new_packet[*packet_size] = option;
-    
+
     // Add option length
     new_packet[*packet_size + 1] = option_size;
-    
+
     // Add option value
     if (option_size > 0 && option_value) {
         memcpy(new_packet + *packet_size + 2, option_value, option_size);
     }
-    
+
     *packet_size = new_size;
     return new_packet;
 }
