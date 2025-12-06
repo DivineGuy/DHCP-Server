@@ -38,7 +38,7 @@ void free_options(options_t *options) {
 bool get_options(uint8_t *packet, uint8_t *end, options_t *options) {
     memset(options, 0, sizeof(options_t));
     
-    const size_t DHCP_FIXED_SIZE = 236;
+    const size_t DHCP_FIXED_SIZE = sizeof(msg_t);
     uint8_t *ptr = packet + DHCP_FIXED_SIZE;
 
     if (ptr + 4 > end) {

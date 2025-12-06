@@ -89,7 +89,7 @@ void dump_msg(FILE *out, msg_t *msg, size_t nbytes) {
     fprintf(out, "DHCP Options\n");
     fprintf(out, "------------------------------------------------------\n");
 
-    const size_t DHCP_FIXED_SIZE = 236;
+    const size_t DHCP_FIXED_SIZE = sizeof(msg_t);
     uint8_t *ptr = (uint8_t *)msg + DHCP_FIXED_SIZE;
     uint8_t *end = (uint8_t *)msg + nbytes;
 

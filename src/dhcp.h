@@ -76,7 +76,7 @@ typedef struct {
   struct in_addr siaddr; // Server IP address
   struct in_addr giaddr; // Gateway IP address
   uint8_t chaddr[16];    // Client hardware address 08002B2ED85E
-  uint8_t padding[192];  // Skip the next 192 bytes...legacy BOOTP support
+  //uint8_t padding[192];  // Skip the next 192 bytes...legacy BOOTP support
   uint8_t sname[64];     // Server sending DHCPOFFER or DHCPACK (optional)
   uint8_t file[128];     // Boot file (used in BOOTP from client)
 } msg_t;
