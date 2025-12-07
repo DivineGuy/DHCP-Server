@@ -343,6 +343,22 @@ int setup_server(char *port_str, long timeout_seconds) {
             continue;
         }
 
+        if (*opts.type == DHCPRELEASE) {
+            uint32_t xid = ntohl(msg->xid);
+            client_lease_t *client = find_client_by_xid(xid);
+            if (client) {
+                if (debug) {
+                    char ip_str[INET_ADDRSTRLEN];
+                    inet_ntop(AF_INET, &client->assigned_ip, ip_str, INET_ADDRSTRLEN);
+                    fprintf(stderr, "Releasing IP %s for client\n", ip_str);
+                }
+                // client->has_lease = 0;
+                // client->has_offer = 0;
+            }
+            free_options(&opts);
+            continue;
+        }
+
         // Create and send response
         size_t response_size;
         uint8_t *response = create_response(msg, &response_size, &opts);
