@@ -13,6 +13,7 @@
 
 struct in_addr THIS_SERVER;
 client_lease_t client_leases[MAX_CLIENTS] = {0};
+uint8_t last_ip_assigned = 0;
 
 void reset_server_state() {
     memset(client_leases, 0, sizeof(client_leases));
@@ -53,6 +54,7 @@ client_lease_t* find_client_by_xid(uint32_t xid) {
 // Check if an IP is available (not already assigned)
 int is_ip_available(struct in_addr *ip) {
     for (int i = 0; i < MAX_CLIENTS; i++) {
+        // Only check ACTIVE leases and offers
         if (client_leases[i].has_lease &&
             client_leases[i].assigned_ip.s_addr == ip->s_addr) {
             return 0;
@@ -69,10 +71,15 @@ int is_ip_available(struct in_addr *ip) {
 struct in_addr get_next_available_ip() {
     struct in_addr ip = { 0 };
 
-    // Try IP addresses 192.168.1.1 through 192.168.1.4
-    for (int i = 1; i <= MAX_CLIENTS; i++) {
+    // Try IP addresses 192.168.1.1 through 192.168.1.MAX_CLIENTS
+    // Start searching from the last assigned IP, wrapping around if needed
+    
+    for (int offset = 0; offset < MAX_CLIENTS; offset++) {
+        // Calculate which IP to try (wrap around using modulo)
+        int ip_num = ((last_ip_assigned + offset) % MAX_CLIENTS) + 1;
+        
         char ip_str[16];
-        snprintf(ip_str, sizeof(ip_str), "192.168.1.%d", i);
+        snprintf(ip_str, sizeof(ip_str), "192.168.1.%d", ip_num);
 
         // Clear ip before setting it
         memset(&ip, 0, sizeof(ip));
@@ -80,8 +87,10 @@ struct in_addr get_next_available_ip() {
         if (inet_pton(AF_INET, ip_str, &ip) != 1)
             continue;
 
-        if (is_ip_available(&ip))
+        if (is_ip_available(&ip)) {
+            last_ip_assigned = ip_num;
             return ip;
+        }
     }
 
     // No available IPs
@@ -98,6 +107,8 @@ int find_empty_slot() {
     }
     return -1;
 }
+
+
 
 uint8_t phase1_handle_request(msg_t *request, options_t *req_opts, msg_t *response) {
     uint8_t msg_type;
@@ -120,6 +131,7 @@ uint8_t handle_dhcp_discover(msg_t *request, options_t *req_opts, msg_t *respons
     uint8_t msg_type;
     uint32_t xid = ntohl(request->xid);
 
+    // STEP 1: Check if this client has an ACTIVE lease
     client_lease_t *existing_lease = NULL;
     for (int i = 0; i < MAX_CLIENTS; i++) {
         if (client_leases[i].has_lease &&
@@ -139,29 +151,69 @@ uint8_t handle_dhcp_discover(msg_t *request, options_t *req_opts, msg_t *respons
         return msg_type;
     }
 
-    client_lease_t *pending_offer = NULL;
+    // STEP 2: Check if this client has a pending offer OR released lease
+    client_lease_t *client_record = NULL;
     for (int i = 0; i < MAX_CLIENTS; i++) {
-        if (client_leases[i].has_offer && !client_leases[i].has_lease &&
+        if (!client_leases[i].has_lease &&
             client_leases[i].hlen == request->hlen &&
             memcmp(client_leases[i].chaddr, request->chaddr, request->hlen) == 0) {
-            pending_offer = &client_leases[i];
+            client_record = &client_leases[i];
             break;
         }
     }
 
-    if (pending_offer) {
-        msg_type = DHCPOFFER;
-        memcpy(&response->yiaddr, &pending_offer->offered_ip, sizeof(struct in_addr));
-        pending_offer->xid = xid;
-        return msg_type;
+    if (client_record) {
+        // If they have a pending offer, update XID and return it
+        if (client_record->has_offer) {
+            msg_type = DHCPOFFER;
+            memcpy(&response->yiaddr, &client_record->offered_ip, sizeof(struct in_addr));
+            client_record->xid = xid;
+            return msg_type;
+        }
+        
+        // If they have a released lease (assigned_ip != 0), try to give it back
+        if (client_record->assigned_ip.s_addr != 0) {
+            if (is_ip_available(&client_record->assigned_ip)) {
+                msg_type = DHCPOFFER;
+                memcpy(&response->yiaddr, &client_record->assigned_ip, sizeof(struct in_addr));
+                client_record->xid = xid;
+                client_record->offered_ip = client_record->assigned_ip;
+                client_record->has_offer = 1;
+                
+                if (debug) {
+                    char ip_str[INET_ADDRSTRLEN];
+                    inet_ntop(AF_INET, &client_record->assigned_ip, ip_str, INET_ADDRSTRLEN);
+                    fprintf(stderr, "Re-offering previously released IP: %s\n", ip_str);
+                }
+                
+                return msg_type;
+            }
+            // Their old IP is taken - we'll assign them a new one in STEP 3
+        }
     }
 
-    struct in_addr new_ip = get_next_available_ip();
-
-    if (debug) {
-        char ip_str[INET_ADDRSTRLEN];
-        inet_ntop(AF_INET, &new_ip, ip_str, INET_ADDRSTRLEN);
-        fprintf(stderr, "New client - offering IP: %s\n", ip_str);
+    // STEP 3: Assign a new IP
+    // If we found a client_record for this client but couldn't return early,
+    // it means their old IP was taken. But now we're assigning a new one,
+    // so check again if their old IP has become available
+    struct in_addr new_ip;
+    if (client_record && client_record->assigned_ip.s_addr != 0 && 
+        is_ip_available(&client_record->assigned_ip)) {
+        // Their old IP is now available! Give it back to them
+        new_ip = client_record->assigned_ip;
+        if (debug) {
+            char ip_str[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, &new_ip, ip_str, INET_ADDRSTRLEN);
+            fprintf(stderr, "Re-offering previously released IP (now available): %s\n", ip_str);
+        }
+    } else {
+        // Get a new IP from the pool
+        new_ip = get_next_available_ip();
+        if (debug) {
+            char ip_str[INET_ADDRSTRLEN];
+            inet_ntop(AF_INET, &new_ip, ip_str, INET_ADDRSTRLEN);
+            fprintf(stderr, "New client - offering IP: %s\n", ip_str);
+        }
     }
 
     if (new_ip.s_addr == 0) {
@@ -173,10 +225,18 @@ uint8_t handle_dhcp_discover(msg_t *request, options_t *req_opts, msg_t *respons
     msg_type = DHCPOFFER;
     memcpy(&response->yiaddr, &new_ip, sizeof(struct in_addr));
 
-    int slot = find_empty_slot();
+    // Find a slot: prefer reusing client_record's slot if we found one
+    int slot = -1;
+    if (client_record) {
+        slot = client_record - client_leases;
+    } else {
+        slot = find_empty_slot();
+    }
+    
     if (slot >= 0) {
+        // Clear and initialize the slot
         memset(&client_leases[slot], 0, sizeof(client_lease_t));
-
+        
         client_leases[slot].xid = xid;
         memcpy(client_leases[slot].chaddr, request->chaddr, request->hlen);
         client_leases[slot].hlen = request->hlen;
@@ -352,8 +412,11 @@ int setup_server(char *port_str, long timeout_seconds) {
                     inet_ntop(AF_INET, &client->assigned_ip, ip_str, INET_ADDRSTRLEN);
                     fprintf(stderr, "Releasing IP %s for client\n", ip_str);
                 }
-                // client->has_lease = 0;
-                // client->has_offer = 0;
+                client->has_lease = 0;
+                client->has_offer = 0;
+                client->offered_ip.s_addr = 0;
+                // REMOVE THIS LINE: client->assigned_ip.s_addr = 0;
+                // KEEP assigned_ip, chaddr, hlen for re-offering to same client
             }
             free_options(&opts);
             continue;
